@@ -231,6 +231,50 @@ export function DemographicChart({ data, column, title, t }: { data: any[] | nul
   );
 }
 
+// A ranked list of answers to one question: label on top, bar underneath, share on the right.
+export function RankedList({
+  title, rows, answered, t, note,
+}: { title: string; rows: { label: string; count: number; pct: number }[]; answered: number; t: ThemeTokens; note?: string }) {
+  return (
+    <div>
+      <h4 className="text-sm font-semibold leading-snug" style={{ color: t.text }}>{title}</h4>
+      <p className="text-[11px] mt-0.5 mb-3" style={{ color: t.muted }}>{note ?? `${answered} ${answered === 1 ? 'person' : 'people'} answered`}</p>
+      {rows.length === 0 ? (
+        <p className="text-xs" style={{ color: t.muted }}>No answers in this period.</p>
+      ) : (
+        <div className="space-y-2.5">
+          {rows.map((r, i) => (
+            <div key={r.label}>
+              <div className="flex items-baseline justify-between gap-3 mb-1">
+                <span className="text-xs font-medium" style={{ color: t.text }}>{r.label}</span>
+                <span className="text-xs font-bold tabular-nums shrink-0" style={{ color: t.text }}>{r.pct < 1 ? '<1' : r.pct}% <span className="font-medium" style={{ color: t.muted }}>({r.count})</span></span>
+              </div>
+              <div className="h-2.5 rounded-full overflow-hidden" style={{ backgroundColor: t.track }}>
+                <div className="fx-bar h-full rounded-full" style={{ ['--w' as any]: `${Math.max(2, r.pct)}%`, ['--d' as any]: `${i * 60}ms`, backgroundColor: r.label === 'Other answers' ? t.muted : (t.isDark && i % chartSeries.length === 5 ? palette.white : chartSeries[i % chartSeries.length]) }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Cohort filter chips (rendered only when cohort values exist)
+export function CohortChips({ cohorts, active, hrefFor, t }: { cohorts: string[]; active: string | null; hrefFor: (c: string | null) => string; t: ThemeTokens }) {
+  if (!cohorts.length) return null;
+  const chip = (on: boolean) => ({ backgroundColor: on ? t.accent : t.card, color: on ? t.accentText : t.text, borderColor: on ? t.accent : t.border });
+  return (
+    <div className="mb-6 flex flex-wrap items-center gap-2">
+      <span className="text-xs font-semibold mr-1" style={{ color: t.muted }}>Cohort</span>
+      <a href={hrefFor(null)} className="fx-pill text-xs font-semibold px-3.5 py-2 rounded-full border" style={chip(!active)}>All cohorts</a>
+      {cohorts.map(c => (
+        <a key={c} href={hrefFor(c)} className="fx-pill text-xs font-semibold px-3.5 py-2 rounded-full border" style={chip(active === c)}>{c}</a>
+      ))}
+    </div>
+  );
+}
+
 // NPS split bar (promoters / passives / detractors)
 export function NpsCard({ nps, t, index = 0 }: { nps: { p: number; ps: number; d: number; n: number }; t: ThemeTokens; index?: number }) {
   return (
