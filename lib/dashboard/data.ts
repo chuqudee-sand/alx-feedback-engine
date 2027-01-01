@@ -89,3 +89,44 @@ export function secondsSince(iso: string | null | undefined): number {
   const ms = Date.now() - new Date(iso).getTime();
   return Number.isFinite(ms) ? Math.max(0, ms / 1000) : 0;
 }
+
+// ── Weekly "Learner Feedback headlines" (the ticker) ─────────────────────────
+export interface HeadlineItem { program: string; headline: string }
+export interface Headlines { items: HeadlineItem[]; weekStart: string | null; programs: number; answersRead: number }
+
+// Newest headlines of each program (from the last 5 weeks), interleaved so the ticker
+// moves across programs instead of dumping one program's lines together.
+// Never throws: if the table isn't there yet the ticker just shows its placeholder.
+export async function getHeadlines(): Promise<Headlines> {
+  const empty: Headlines = { items: [], weekStart: null, programs: 0, answersRead: 0 };
+  try {
+    const since = new Date(Date.now() - 35 * 86400_000).toISOString().slice(0, 10);
+    const { data, error } = await db
+      .from('weekly_headlines')
+      .select('program, headline, week_start, sample_size, created_at')
+      .gte('week_start', since)
+      .order('week_start', { ascending: false })
+      .order('created_at', { ascending: true })
+      .limit(200);
+    if (error || !data?.length) return empty;
+
+    const latestWeek = new Map<string, string>();
+    for (const r of data) if (!latestWeek.has(r.program)) latestWeek.set(r.program, r.week_start);
+    const byProgram = new Map<string, any[]>();
+    for (const r of data) {
+      if (r.week_start !== latestWeek.get(r.program)) continue;
+      byProgram.set(r.program, [...(byProgram.get(r.program) ?? []), r]);
+    }
+    const lists = [...byProgram.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, rows]) => rows);
+    const items: HeadlineItem[] = [];
+    for (let i = 0; lists.some(l => i < l.length); i++) {
+      for (const l of lists) if (l[i]) items.push({ program: l[i].program, headline: l[i].headline });
+    }
+    const answersRead = lists.reduce((a, l) => a + (l[0]?.sample_size ?? 0), 0);
+    const weekStart = [...latestWeek.values()].sort().pop() ?? null;
+    return { items, weekStart, programs: lists.length, answersRead };
+  } catch (e) {
+    console.error('getHeadlines', e);
+    return empty;
+  }
+}
