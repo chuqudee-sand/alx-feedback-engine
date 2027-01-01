@@ -45,8 +45,8 @@ export interface Period {
 type Raw = { year?: string; sprint?: string; quarter?: string; month?: string };
 
 // `latestIso` is the date of the most recent response. When the URL says nothing
-// about the period, we open on the sprint that contains it — so on 1 January the
-// dashboard doesn't greet people with an empty new year.
+// about the period, we open on the FULL YEAR of that response's year — so on
+// 1 January the dashboard doesn't greet people with an empty new year.
 export function resolvePeriod(raw: Raw, latestIso?: string | null): Period {
   const hasAny = !!(raw.year || raw.sprint || raw.quarter || raw.month);
   const ref = latestIso ? new Date(latestIso) : new Date();
@@ -56,7 +56,7 @@ export function resolvePeriod(raw: Raw, latestIso?: string | null): Period {
   let month = raw.month && /^(0[1-9]|1[0-2])$/.test(raw.month) ? raw.month : 'All';
 
   if (!hasAny) {
-    sprint = sprintOfMonth(String(ref.getUTCMonth() + 1).padStart(2, '0'));
+    sprint = 'FY';
   } else if (!['FY', 'S1', 'S2', 'S3'].includes(sprint)) {
     sprint = month !== 'All' ? sprintOfMonth(month) : 'S1';
   }
@@ -101,6 +101,7 @@ export interface NavState {
   month: string;
   theme: string;
   event?: string;
+  cohort?: string;
 }
 
 export function href(state: NavState, over: Partial<NavState> = {}): string {
@@ -109,5 +110,6 @@ export function href(state: NavState, over: Partial<NavState> = {}): string {
     program: s.program, tab: s.tab, year: s.year, sprint: s.sprint, month: s.month, theme: s.theme,
   });
   if (s.event && s.event !== 'All') q.set('event', s.event);
+  if (s.cohort) q.set('cohort', s.cohort);
   return `/?${q.toString()}`;
 }

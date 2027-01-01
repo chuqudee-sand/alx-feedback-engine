@@ -11,29 +11,41 @@ export const PROGRAMS = [
 ] as const;
 
 // The database returns at most 1,000 rows per request however high a limit is
-// asked for, so we page through until every matching row has been read.
+// asked for. We read the first page together with the total row count, then fetch
+// the remaining pages in parallel — the Full Year view can span 10+ pages.
 export async function fetchAllRows(
   table: string,
   columns: string,
   opts: { program?: string; gte?: string; lte?: string; eq?: Record<string, string> } = {},
 ): Promise<any[]> {
   const pageSize = 1000;
-  let from = 0;
-  const all: any[] = [];
-  while (true) {
-    let q = db.from(table).select(columns).order('created_at', { ascending: true }).range(from, from + pageSize - 1);
+  const page = (from: number, withCount: boolean) => {
+    let q = db.from(table)
+      .select(columns, withCount ? { count: 'exact' } : undefined)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true }) // stable order so pages never overlap
+      .range(from, from + pageSize - 1);
     if (opts.program) q = q.eq('program', opts.program);
     if (opts.gte) q = q.gte('created_at', opts.gte);
     if (opts.lte) q = q.lte('created_at', opts.lte);
     for (const [k, v] of Object.entries(opts.eq || {})) q = q.eq(k, v);
-    const { data, error } = await q;
-    if (error) { console.error(`fetchAllRows(${table})`, error.message); break; }
-    if (!data || data.length === 0) break;
-    all.push(...data);
-    if (data.length < pageSize) break;
-    from += pageSize;
+    return q;
+  };
+
+  const first = await page(0, true);
+  if (first.error) { console.error(`fetchAllRows(${table})`, first.error.message); return []; }
+  const rows: any[] = first.data ?? [];
+  const total = first.count ?? rows.length;
+  if (rows.length < pageSize || total <= pageSize) return rows;
+
+  const starts: number[] = [];
+  for (let from = pageSize; from < total; from += pageSize) starts.push(from);
+  const rest = await Promise.all(starts.map(from => page(from, false)));
+  for (const r of rest) {
+    if (r.error) { console.error(`fetchAllRows(${table})`, r.error.message); continue; }
+    rows.push(...(r.data ?? []));
   }
-  return all;
+  return rows;
 }
 
 // Date of the most recent onboarding/EOP response — used to pick the default period.
@@ -68,4 +80,12 @@ export function npsStats(rows: any[]): { score: number | null; p: number; ps: nu
 export function averageOf(rows: any[], col: string): number | null {
   const valid = rows.filter(r => typeof r[col] === 'number');
   return valid.length ? valid.reduce((a, r) => a + r[col], 0) / valid.length : null;
+}
+
+// Seconds between an ISO timestamp and now (kept out of the page component so the
+// render stays pure).
+export function secondsSince(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.now() - new Date(iso).getTime();
+  return Number.isFinite(ms) ? Math.max(0, ms / 1000) : 0;
 }
