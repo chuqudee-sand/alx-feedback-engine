@@ -3,17 +3,19 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient as createAuthClient } from '../lib/supabase/server';
 import { isAllowedStaff } from '../lib/auth';
-import { db, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf } from '../lib/dashboard/data';
+import { db, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf, secondsSince } from '../lib/dashboard/data';
 import { getTheme, palette, pctColor, scoreColor } from '../lib/dashboard/theme';
 import { href, resolvePeriod, type NavState, type SprintId } from '../lib/dashboard/periods';
 import {
   buildCategoryViews, categoryColumns, columnsFor, makeCategoryView, statFromValues,
   type CategoryView,
 } from '../lib/dashboard/pillars';
+import { cohortValues, rankAnswers, summariseExtras, type ExtraQuestion } from '../lib/dashboard/extras';
 import PillarExplorer from './components/PillarExplorer';
+import { BusyPanel, SummarizeButton } from './components/SummaryControls';
 import Reveal from './components/Reveal';
 import {
-  BarRow, DemographicChart, FilterBar, Hero, InsightRow, NpsCard, SectionCard, StatCard, TabNav,
+  BarRow, CohortChips, DemographicChart, FilterBar, Hero, InsightRow, NpsCard, RankedList, SectionCard, StatCard, TabNav,
   ThemeToggle, TrendChart, type TrendPoint,
 } from './components/ui';
 
@@ -29,7 +31,7 @@ const EVENT_TYPE: Record<string, string> = { community: 'Community Event', suppo
 
 type Params = {
   program?: string; tab?: string; year?: string; sprint?: string; quarter?: string;
-  month?: string; theme?: string; event?: string;
+  month?: string; theme?: string; event?: string; cohort?: string;
 };
 
 export default async function Dashboard(props: { searchParams: Promise<Params> }) {
@@ -73,6 +75,7 @@ export default async function Dashboard(props: { searchParams: Promise<Params> }
   const nav: NavState = {
     program, tab: activeTab, year: period.year, sprint: period.sprint as SprintId, month: period.month,
     theme, event: isEventTab ? activeEvent : undefined,
+    cohort: !isCross && params.cohort && params.cohort.length <= 60 ? params.cohort : undefined,
   };
 
   return (
@@ -106,7 +109,7 @@ function Sidebar({ nav, staffEmail }: { nav: NavState; staffEmail: string }) {
 
       <nav className="flex flex-col gap-1">
         <Link
-          href={href(nav, { program: 'CROSS-PROGRAM', tab: crossTab, event: undefined })}
+          href={href(nav, { program: 'CROSS-PROGRAM', tab: crossTab, event: undefined, cohort: undefined })}
           className="fx-pill px-4 py-3 rounded-xl text-sm font-bold flex items-center gap-2 mb-2"
           style={{
             backgroundColor: isCross ? palette.lime : 'rgba(195,233,121,0.12)',
@@ -122,7 +125,7 @@ function Sidebar({ nav, staffEmail }: { nav: NavState; staffEmail: string }) {
           return (
             <Link
               key={p}
-              href={href(nav, { program: p, event: undefined })}
+              href={href(nav, { program: p, event: undefined, cohort: undefined })}
               className="fx-pill px-4 py-2.5 rounded-xl text-sm font-medium border-l-4"
               style={{
                 backgroundColor: active ? 'rgba(255,255,255,0.12)' : 'transparent',
@@ -162,10 +165,16 @@ async function ProgramView({
 
   // ── Responses for this program + period ─────────────────────────────────────
   let entries: any[] = [];
+  let cohorts: string[] = [];
+  const activeCohort = nav.cohort ?? null;
   if (isSurveyTab) {
-    const extra = tab === 'eop' ? ['nps_score', 'employment_status', 'city_residence'] : ['primary_goal'];
-    const cols = [...columnsFor(tab as 'onboarding' | 'eop'), 'program', 'created_at', 'skill_scores', ...extra].join(', ');
-    entries = await fetchAllRows(tab === 'eop' ? 'survey_eop' : 'survey_onboarding', cols, { program, gte: startDate, lte: endDate });
+    const extra = tab === 'eop'
+      ? ['nps_score', 'employment_status', 'city_residence', 'legacy_top_part']
+      : ['primary_goal', 'pref_update_channel', 'pref_checkin_frequency'];
+    const cols = [...columnsFor(tab as 'onboarding' | 'eop'), 'program', 'created_at', 'skill_scores', 'cohort', 'extras', ...extra].join(', ');
+    const all = await fetchAllRows(tab === 'eop' ? 'survey_eop' : 'survey_onboarding', cols, { program, gte: startDate, lte: endDate });
+    cohorts = cohortValues(all);
+    entries = activeCohort ? all.filter(r => (r.cohort ?? '').toString().trim() === activeCohort) : all;
   } else {
     const eq: Record<string, string> = { event_type: EVENT_TYPE[tab] };
     if (activeEvent && activeEvent !== 'All') eq.event_name_date = activeEvent;
@@ -179,9 +188,14 @@ async function ProgramView({
   const { data: aiSummaries } = await summaryQuery.order('created_at', { ascending: false }).limit(6);
 
   const jobKey = isEventTab ? `${program}|${tab}|${activeEvent}` : `${program}|${tab}|${reportPeriod}`;
-  const { data: jobRow } = await db.from('ai_summary_jobs').select('status, error_message').eq('job_key', jobKey).maybeSingle();
+  const { data: jobRow } = await db.from('ai_summary_jobs').select('status, error_message, updated_at, created_at').eq('job_key', jobKey).maybeSingle();
   const jobStatus = (jobRow?.status ?? null) as 'busy' | 'done' | 'failed' | null;
   const jobError = (jobRow?.error_message ?? null) as string | null;
+  // A job that has said "busy" for more than 6 minutes is stuck (server restarted, etc.):
+  // treat it as stale so the person can simply start it again.
+  const jobAgeSec = jobRow ? secondsSince((jobRow as any).updated_at ?? (jobRow as any).created_at) : 0;
+  const jobStale = jobStatus === 'busy' && jobAgeSec > 6 * 60;
+  const notEnoughData = jobStatus === 'failed' && !!jobError && /^not enough/i.test(jobError);
   const summaryPayload = { program, activeTab: tab, startDate, endDate, activeEvent, reportPeriod };
 
   // ── Numbers ────────────────────────────────────────────────────────────────
@@ -204,8 +218,25 @@ async function ProgramView({
         [statFromValues({ col: 'session_quality_csat', label: 'Session quality rating', type: 'quality', statement: 'rated the session 4 or 5.' }, entries.map(e => e.session_quality_csat))],
       )];
 
+  const preferenceCards: { title: string; rows: { label: string; count: number; pct: number }[]; answered: number }[] = [];
+  let extraQuestions: ExtraQuestion[] = [];
+  if (isSurveyTab) {
+    const defs = tab === 'eop'
+      ? [{ col: 'legacy_top_part', title: 'Which part of Legacy rewards mattered most?', topN: 7 }]
+      : [
+          { col: 'pref_update_channel', title: 'How do learners prefer to receive program updates?', topN: 5 },
+          { col: 'pref_checkin_frequency', title: 'How often would learners like check-ins?', topN: 6 },
+        ];
+    for (const d of defs) {
+      const r = rankAnswers(entries.map(e => e[d.col]), d.topN);
+      if (r.answered > 0) preferenceCards.push({ title: d.title, rows: r.rows, answered: r.answered });
+    }
+    extraQuestions = summariseExtras(entries);
+  }
+
   const attendeeLabel = isEventTab ? 'Total attendees' : 'Total respondents';
   const scopeForButton = isEventTab ? activeEvent : period.scopeName;
+  const ctl = { accent: t.accent, accentText: t.accentText, text: t.text, muted: t.muted, border: t.border, card: t.cardSolid, track: t.track };
 
   return (
     <>
@@ -219,6 +250,9 @@ async function ProgramView({
 
       <FilterBar state={nav} period={period} t={t} />
       <TabNav tabs={ALL_TABS} activeId={tab} state={nav} t={t} />
+      {isSurveyTab && (
+        <CohortChips cohorts={cohorts} active={activeCohort} hrefFor={c => href(nav, { cohort: c ?? undefined })} t={t} />
+      )}
 
       {isEventTab && uniqueEvents.length > 0 && (
         <div className="mb-6 relative z-40 flex flex-wrap items-center gap-3">
@@ -278,6 +312,48 @@ async function ProgramView({
         </Reveal>
       )}
 
+      {/* ── New survey questions ─────────────────────────────────────────── */}
+      {isSurveyTab && total > 0 && (preferenceCards.length > 0 || extraQuestions.length > 0) && (
+        <Reveal>
+          <SectionCard title={tab === 'onboarding' ? 'What learners told us they prefer' : 'More from the end-of-program survey'} note="Answer-by-answer breakdown of questions that are not scored out of 5" t={t} accent={palette.lime}>
+            {preferenceCards.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
+                {preferenceCards.map(c => (
+                  <RankedList key={c.title} title={c.title} rows={c.rows} answered={c.answered} t={t} />
+                ))}
+              </div>
+            )}
+            {extraQuestions.length > 0 && (
+              <details className={`group ${preferenceCards.length > 0 ? 'mt-8 pt-6 border-t' : ''}`} style={{ borderColor: t.border }}>
+                <summary className="cursor-pointer select-none text-sm font-semibold inline-flex items-center gap-2" style={{ color: t.accent }}>
+                  <span className="inline-block transition-transform group-open:rotate-90" aria-hidden>▶</span>
+                  Program-specific questions ({extraQuestions.length})
+                </summary>
+                <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-10">
+                  {extraQuestions.filter(q => q.kind === 'choices').map(q => (
+                    <RankedList key={q.key} title={q.title} rows={q.rows ?? []} answered={q.answered} t={t} />
+                  ))}
+                </div>
+                {extraQuestions.some(q => q.kind === 'text') && (
+                  <div className="mt-8">
+                    <h4 className="text-sm font-semibold mb-2" style={{ color: t.text }}>Written answers</h4>
+                    <ul className="space-y-1.5">
+                      {extraQuestions.filter(q => q.kind === 'text').map(q => (
+                        <li key={q.key} className="text-xs flex justify-between gap-4" style={{ color: t.muted }}>
+                          <span>{q.title}</span>
+                          <span className="font-semibold shrink-0" style={{ color: t.text }}>{q.answered} written</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-[11px] mt-3" style={{ color: t.muted }}>Written answers are read by the AI summary below, not listed here.</p>
+                  </div>
+                )}
+              </details>
+            )}
+          </SectionCard>
+        </Reveal>
+      )}
+
       {/* ── AI summary ───────────────────────────────────────────────────── */}
       <Reveal>
         <SectionCard title="Learner feedback summary" note="Written by AI from the open-text answers" t={t} accent={palette.blue}>
@@ -295,17 +371,27 @@ async function ProgramView({
             </div>
           ) : (
             <div className="text-center p-8 rounded-2xl border flex flex-col items-center justify-center gap-5" style={{ backgroundColor: t.soft, borderColor: t.border }}>
-              {jobStatus === 'busy' && (
+              {jobStatus === 'busy' && !jobStale && (
+                <BusyPanel elapsedSeconds={jobAgeSec} c={ctl} />
+              )}
+              {jobStale && (
                 <>
-                  <div className="fx-spin h-12 w-12 rounded-full" style={{ border: `4px solid ${t.track}`, borderTopColor: t.accent }} />
                   <div>
-                    <p className="text-sm font-bold mb-1" style={{ color: t.text }}>AI is reading learner responses…</p>
-                    <p className="text-xs" style={{ color: t.muted }}>This usually takes 30–60 seconds. Refresh the page in a moment to see the summary.</p>
+                    <p className="text-sm font-bold mb-1" style={{ color: t.text }}>This summary seems to have stalled</p>
+                    <p className="text-xs max-w-sm" style={{ color: t.muted }}>It has been running for several minutes without finishing. You can safely start it again.</p>
                   </div>
-                  <a href={href(nav)} className="fx-pill px-5 py-2.5 rounded-xl text-xs font-semibold border" style={{ color: t.text, borderColor: t.border, backgroundColor: t.card }}>Refresh page</a>
+                  <TriggerSummaryButton payload={summaryPayload} label="Try again" ctl={ctl} />
                 </>
               )}
-              {jobStatus === 'failed' && (
+              {jobStatus === 'failed' && notEnoughData && (
+                <div>
+                  <p className="text-sm font-bold mb-1" style={{ color: t.text }}>Not enough written feedback yet</p>
+                  <p className="text-xs max-w-sm" style={{ color: t.muted }}>
+                    {jobError} Try a wider period, such as the whole sprint or the full year, or check back once more learners have responded.
+                  </p>
+                </div>
+              )}
+              {jobStatus === 'failed' && !notEnoughData && (
                 <>
                   <div>
                     <p className="text-sm font-bold mb-1" style={{ color: scoreColor(1, t.isDark).text }}>Summary generation failed</p>
@@ -313,13 +399,13 @@ async function ProgramView({
                       {jobError || 'An unknown error occurred. This is usually caused by too little feedback data for the selected period.'}
                     </p>
                   </div>
-                  <TriggerSummaryButton payload={summaryPayload} label="Retry summary" t={t} />
+                  <TriggerSummaryButton payload={summaryPayload} label="Retry summary" ctl={ctl} />
                 </>
               )}
               {!jobStatus && (
                 <>
                   <p className="text-sm" style={{ color: t.muted }}>No AI summary has been generated for this view yet.</p>
-                  <TriggerSummaryButton payload={summaryPayload} label={`✨ Summarize feedback for ${scopeForButton}`} t={t} />
+                  <TriggerSummaryButton payload={summaryPayload} label={`✨ Summarize feedback for ${scopeForButton}`} ctl={ctl} />
                 </>
               )}
             </div>
@@ -488,23 +574,11 @@ async function CrossProgramView({
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Summarizer button (still a plain form; the live countdown version ships in the next drop)
+// Summarizer button (client component: disables itself, "please wait...", spinner)
 // ════════════════════════════════════════════════════════════════════════════
-function TriggerSummaryButton({ payload, label, t }: {
+function TriggerSummaryButton({ payload, label, ctl }: {
   payload: { program: string; activeTab: string; startDate: string; endDate: string; activeEvent: string; reportPeriod: string };
-  label: string; t: ReturnType<typeof getTheme>;
+  label: string; ctl: { accent: string; accentText: string; text: string; muted: string; border: string; card: string; track: string };
 }) {
-  return (
-    <form action="/api/trigger-summary" method="POST">
-      <input type="hidden" name="program" value={payload.program} />
-      <input type="hidden" name="activeTab" value={payload.activeTab} />
-      <input type="hidden" name="startDate" value={payload.startDate} />
-      <input type="hidden" name="endDate" value={payload.endDate} />
-      <input type="hidden" name="activeEvent" value={payload.activeEvent} />
-      <input type="hidden" name="reportPeriod" value={payload.reportPeriod} />
-      <button type="submit" className="fx-pill px-6 py-3 rounded-xl text-sm font-semibold flex items-center gap-2" style={{ backgroundColor: t.accent, color: t.accentText }}>
-        {label}
-      </button>
-    </form>
-  );
+  return <SummarizeButton payload={payload} label={label} c={ctl} />;
 }
