@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient as createAuthClient } from '../lib/supabase/server';
 import { isAllowedStaff } from '../lib/auth';
-import { db, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf, secondsSince } from '../lib/dashboard/data';
+import { db, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf, secondsSince, getHeadlines, type Headlines } from '../lib/dashboard/data';
 import { getTheme, palette, pctColor, scoreColor } from '../lib/dashboard/theme';
 import { href, resolvePeriod, type NavState, type SprintId } from '../lib/dashboard/periods';
 import {
@@ -13,6 +13,7 @@ import {
 import { cohortValues, rankAnswers, summariseExtras, type ExtraQuestion } from '../lib/dashboard/extras';
 import PillarExplorer from './components/PillarExplorer';
 import { BusyPanel, SummarizeButton } from './components/SummaryControls';
+import Ticker from './components/Ticker';
 import Reveal from './components/Reveal';
 import {
   BarRow, CohortChips, DemographicChart, FilterBar, Hero, InsightRow, NpsCard, RankedList, SectionCard, StatCard, TabNav,
@@ -72,6 +73,8 @@ export default async function Dashboard(props: { searchParams: Promise<Params> }
   const selectedEvent = params.event || 'All';
   const activeEvent = selectedEvent === 'All' && uniqueEvents[0] ? uniqueEvents[0] : selectedEvent;
 
+  const headlines = await getHeadlines();
+
   const nav: NavState = {
     program, tab: activeTab, year: period.year, sprint: period.sprint as SprintId, month: period.month,
     theme, event: isEventTab ? activeEvent : undefined,
@@ -83,8 +86,8 @@ export default async function Dashboard(props: { searchParams: Promise<Params> }
       <Sidebar nav={nav} staffEmail={staffEmail} />
       <main className="flex-1 min-w-0 p-4 sm:p-8 lg:p-10">
         {isCross
-          ? <CrossProgramView nav={nav} period={period} tab={activeTab as 'onboarding' | 'eop'} t={t} startDate={startDate} endDate={endDate} />
-          : <ProgramView nav={nav} period={period} t={t} program={program} tab={activeTab} activeEvent={activeEvent} uniqueEvents={uniqueEvents} startDate={startDate} endDate={endDate} reportPeriod={reportPeriod} />}
+          ? <CrossProgramView headlines={headlines} nav={nav} period={period} tab={activeTab as 'onboarding' | 'eop'} t={t} startDate={startDate} endDate={endDate} />
+          : <ProgramView headlines={headlines} nav={nav} period={period} t={t} program={program} tab={activeTab} activeEvent={activeEvent} uniqueEvents={uniqueEvents} startDate={startDate} endDate={endDate} reportPeriod={reportPeriod} />}
       </main>
     </div>
   );
@@ -154,9 +157,9 @@ function Sidebar({ nav, staffEmail }: { nav: NavState; staffEmail: string }) {
 // Single-program view
 // ════════════════════════════════════════════════════════════════════════════
 async function ProgramView({
-  nav, period, t, program, tab, activeEvent, uniqueEvents, startDate, endDate, reportPeriod,
+  headlines, nav, period, t, program, tab, activeEvent, uniqueEvents, startDate, endDate, reportPeriod,
 }: {
-  nav: NavState; period: ReturnType<typeof resolvePeriod>; t: ReturnType<typeof getTheme>;
+  headlines: Headlines; nav: NavState; period: ReturnType<typeof resolvePeriod>; t: ReturnType<typeof getTheme>;
   program: string; tab: string; activeEvent: string; uniqueEvents: string[];
   startDate: string; endDate: string; reportPeriod: string;
 }) {
@@ -246,7 +249,9 @@ async function ProgramView({
         subtitle="Program feedback automation & analysis"
         t={t}
         right={<ThemeToggle isDark={t.isDark} hrefTo={href(nav, { theme: t.isDark ? 'light' : 'dark' })} />}
-      />
+      >
+        <Ticker data={headlines} />
+      </Hero>
 
       <FilterBar state={nav} period={period} t={t} />
       <TabNav tabs={ALL_TABS} activeId={tab} state={nav} t={t} />
@@ -442,9 +447,9 @@ async function ProgramView({
 // Cross-program view
 // ════════════════════════════════════════════════════════════════════════════
 async function CrossProgramView({
-  nav, period, tab, t, startDate, endDate,
+  headlines, nav, period, tab, t, startDate, endDate,
 }: {
-  nav: NavState; period: ReturnType<typeof resolvePeriod>; tab: 'onboarding' | 'eop';
+  headlines: Headlines; nav: NavState; period: ReturnType<typeof resolvePeriod>; tab: 'onboarding' | 'eop';
   t: ReturnType<typeof getTheme>; startDate: string; endDate: string;
 }) {
   const table = tab === 'eop' ? 'survey_eop' : 'survey_onboarding';
@@ -494,7 +499,9 @@ async function CrossProgramView({
         subtitle={`${tab === 'onboarding' ? 'Onboarding' : 'End-of-program'} results pooled across every program · ${period.scopeName}`}
         t={t}
         right={<ThemeToggle isDark={t.isDark} hrefTo={href(nav, { theme: t.isDark ? 'light' : 'dark' })} />}
-      />
+      >
+        <Ticker data={headlines} />
+      </Hero>
       <FilterBar state={nav} period={period} t={t} />
       <TabNav tabs={CROSS_TABS} activeId={tab} state={nav} t={t} />
 
