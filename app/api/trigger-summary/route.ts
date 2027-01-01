@@ -5,6 +5,10 @@ import { isAllowedStaff } from '../../../lib/auth';
 const RENDER_BACKEND_URL = process.env.RENDER_BACKEND_URL || 'https://feedback-summarizer-kkds.onrender.com';
 const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET;
 
+// Render's free tier can take ~50 s to wake up. Give it that long, but never hang the page.
+export const maxDuration = 60;
+const BACKEND_TIMEOUT_MS = 55_000;
+
 const FIELDS = ['program', 'activeTab', 'startDate', 'endDate', 'activeEvent', 'reportPeriod'] as const;
 
 // The host this request was addressed to (Vercel sets x-forwarded-host to the public domain).
@@ -48,9 +52,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Server not configured' }, { status: 500 });
   }
 
+  let payload: Record<string, string>;
   try {
     const form = await req.formData();
-    const payload: Record<string, string> = {};
+    payload = {};
     for (const f of FIELDS) {
       const v = form.get(f);
       if (typeof v !== 'string' || v.length === 0 || v.length > 300) {
@@ -58,16 +63,22 @@ export async function POST(req: NextRequest) {
       }
       payload[f] = v;
     }
+  } catch {
+    return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+  }
 
+  try {
     const res = await fetch(`${RENDER_BACKEND_URL}/summarize`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-Secret': INTERNAL_API_SECRET },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(BACKEND_TIMEOUT_MS),
     });
     if (!res.ok) console.error('Summary backend returned', res.status);
   } catch (error) {
+    // Timed out or unreachable: still send the person back to the page. It shows the
+    // real state of the job (running, failed, or not started) and offers a retry.
     console.error('Trigger summary error:', error);
-    return NextResponse.json({ error: 'Failed to trigger summary' }, { status: 500 });
   }
 
   return NextResponse.redirect(backTo(req), { status: 303 });
