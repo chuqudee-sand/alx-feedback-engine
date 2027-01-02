@@ -5,11 +5,25 @@ import { verifyZoomSignature } from '../../../../lib/verifyZoom';
 
 const supabase = createClient(process.env.SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
 
-const PROGRAM_EMAILS: Record<string, string> = {
-  'aice@alxafrica.com':           'AiCE',
-  'vaprogram@alxafrica.com':      'Virtual Assistant',
-  'alxfoundations@alxafrica.com': 'Professional Foundations',
-};
+// Which program each Zoom host account belongs to lives in the `zoom_host_accounts` table
+// (one place to edit; the Render collector reads the same table). A row with an empty
+// program is the shared data-programs account: the collector reads the program from the title.
+const OTHER_EVENTS = 'Other Community Events';
+type Host = { known: boolean; program: string | null };
+
+async function lookupHost(hostEmail: string | undefined): Promise<Host> {
+  if (!hostEmail) return { known: false, program: null };
+  const { data, error } = await supabase
+    .from('zoom_host_accounts')
+    .select('program')
+    .eq('host_email', hostEmail.toLowerCase())
+    .maybeSingle();
+  if (error) {
+    console.error('zoom_host_accounts lookup failed:', error.message);
+    return { known: false, program: null }; // treated like an unknown host: must look like a learning event
+  }
+  return data ? { known: true, program: data.program ?? null } : { known: false, program: null };
+}
 
 // ── Which Zoom meetings are LEARNING events? ────────────────────────────────
 // The webhook receives EVERY meeting that ends in the ALX Zoom account
@@ -21,7 +35,7 @@ const PROGRAM_EMAILS: Record<string, string> = {
 const HARD_EXCLUDE = /dry[\s-]?run|rehearsal|check[\s-]?in|check[\s-]?out|\bsync\b|stand[\s-]?up|1:1|one[\s-]on[\s-]one|workstream|weeklies|\bretro(spective)?\b|catch[\s-]?up|huddle|interview/i;
 
 // 2) Learning-event keywords (word boundaries stop "ama" matching "Naima")
-const LEARNING_KEYWORDS = /legacy points|office hours?|tambali|karibu|fire\s?side chat|speaker series|deep dive|co-?working|pomodoro|focus (&|and) finish|get unstuck|support (session|clinic)|clin(ic|c)\b|assignment (help|support|review)|project (help|support|clarity)|onboarding session|walk[\s-]?through|\bama\b|ask me anything|\bq&a\b|webinar|workshop|master\s?class|ceremony|graduation|face-?off|ambassadors? (onboarding|alignment)|focus group|hiring (process|insights)|learner support/i;
+const LEARNING_KEYWORDS = /legacy points|office hours?|tambali|karibu|fire\s?side chat|speaker series|deep dive|co-?working|pomodoro|focus (&|and) finish|get unstuck|support (session|clinic)|clin(ic|c)\b|assignment (help|support|review)|project (help|support|clarity)|onboarding session|walk[\s-]?through|\bama\b|ask me anything|\bq&a\b|webinar|workshop|master\s?class|ceremony|graduation|founders?['’]? lounge|troubleshooting|face-?off|ambassadors? (onboarding|alignment)|focus group|hiring (process|insights)|learner support/i;
 
 // 3) "Name / Name", "Name x Name" and "Name <> Name" titles are personal 1:1s
 const PERSON_PAIR = /^[A-Za-z\u00C0-\u024F.'-]+(?: [A-Za-z\u00C0-\u024F.'-]+){0,2} ?(\/|x|<>|&) ?[A-Za-z\u00C0-\u024F.'-]+(?: [A-Za-z\u00C0-\u024F.'-]+){0,2}(?: \([^)]*\))?\s*$/;
@@ -59,7 +73,10 @@ export async function POST(request: Request) {
       // FILTER: only learning events and webinars are collected
       const safeTopic  = topic || '';
       const isLearning = LEARNING_KEYWORDS.test(safeTopic) || meetingType === 'webinars';
-      const programName = PROGRAM_EMAILS[host_email?.toLowerCase()];
+      const host        = await lookupHost(host_email);
+      // A real program account is trusted with any event. General-events hosts and unknown
+      // hosts must also look like a learning event, so staff meetings stay out.
+      const trusted     = host.known && host.program !== OTHER_EVENTS;
 
       if (HARD_EXCLUDE.test(safeTopic)) {
         console.log(`Ignored (internal keyword): "${safeTopic}"`);
@@ -69,13 +86,14 @@ export async function POST(request: Request) {
         console.log(`Ignored (personal 1:1): "${safeTopic}"`);
         return NextResponse.json({ message: 'Ignored - personal meeting' }, { status: 200 });
       }
-      if (!isLearning && !programName) {
+      if (!isLearning && !trusted) {
         console.log(`Ignored (not a learning event): "${safeTopic}" | host ${host_email}`);
         return NextResponse.json({ message: 'Ignored - not a learning event' }, { status: 200 });
       }
-      if (!programName) {
-        // Learning event hosted from a personal account: Render checks the co-hosts
-        console.log(`Unknown host "${host_email}" — queuing for Render to verify co-hosts`);
+      if (!host.program) {
+        // Unknown host, or the shared data account: Render checks co-hosts and the title, and
+        // files it under "Other Community Events" if no program can be found
+        console.log(`Host "${host_email}" has no single program — queuing for Render to resolve`);
       }
 
       // CATEGORIZE
@@ -98,7 +116,7 @@ export async function POST(request: Request) {
         start_time:      start_time,
         event_name_date: eventNameDate,
         event_type:      eventType,
-        program:         programName || null,  // null if host unknown — Render resolves via co-host
+        program:         host.program,  // null = Render works it out (co-host, title, or 'Other Community Events')
         status:          'pending',
       });
 
