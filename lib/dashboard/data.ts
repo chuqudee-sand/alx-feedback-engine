@@ -10,6 +10,10 @@ export const PROGRAMS = [
   'Cyber Security', 'Software Engineering',
 ] as const;
 
+// Events and webinars that belong to no single program (Communities-team office hours, Founders
+// Lounge, general ceremonies, unknown hosts). Shown under Cross-program; event data only.
+export const OTHER_EVENTS = 'Other Community Events';
+
 // The database returns at most 1,000 rows per request however high a limit is
 // asked for. We read the first page together with the total row count, then fetch
 // the remaining pages in parallel — the Full Year view can span 10+ pages.
