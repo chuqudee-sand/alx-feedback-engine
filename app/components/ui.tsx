@@ -118,7 +118,8 @@ function Group({ label, t, children }: { label: string; t: ThemeTokens; children
 }
 
 // ── Page tabs (Onboarding / Community events / …) ────────────────────────────
-export function TabNav({ tabs, activeId, state, t }: { tabs: { id: string; label: string }[]; activeId: string; state: NavState; t: ThemeTokens }) {
+// A tab can point at another program/tab (used to move between Cross-program and 'Other community events').
+export function TabNav({ tabs, activeId, state, t }: { tabs: { id: string; label: string; program?: string; tab?: string }[]; activeId: string; state: NavState; t: ThemeTokens }) {
   return (
     <nav className="flex gap-2 mb-6 overflow-x-auto pb-1" aria-label="Survey type">
       {tabs.map(tab => {
@@ -126,7 +127,7 @@ export function TabNav({ tabs, activeId, state, t }: { tabs: { id: string; label
         return (
           <Link
             key={tab.id}
-            href={href(state, { tab: tab.id, event: undefined })}
+            href={href(state, { tab: tab.tab ?? tab.id, program: tab.program ?? state.program, event: undefined, cohort: undefined })}
             className="fx-pill whitespace-nowrap px-5 py-2.5 rounded-full text-sm font-semibold border"
             style={{ backgroundColor: active ? t.text : 'transparent', color: active ? (t.isDark ? palette.navy : palette.white) : t.text, borderColor: active ? t.text : t.border }}
           >
