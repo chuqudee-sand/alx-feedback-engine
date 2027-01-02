@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient as createAuthClient } from '../lib/supabase/server';
 import { isAllowedStaff } from '../lib/auth';
-import { db, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf, secondsSince, getHeadlines, type Headlines } from '../lib/dashboard/data';
+import { db, OTHER_EVENTS, PROGRAMS, fetchAllRows, latestResponseDate, csatStats, npsStats, averageOf, secondsSince, getHeadlines, type Headlines } from '../lib/dashboard/data';
 import { getTheme, palette, pctColor, scoreColor } from '../lib/dashboard/theme';
 import { href, resolvePeriod, type NavState, type SprintId } from '../lib/dashboard/periods';
 import {
@@ -27,7 +27,13 @@ const TAB_LABELS: Record<string, string> = {
   onboarding: 'Onboarding', community: 'Community events', support: 'Learner support webinars', eop: 'End of program',
 };
 const ALL_TABS = ['onboarding', 'community', 'support', 'eop'].map(id => ({ id, label: TAB_LABELS[id] }));
-const CROSS_TABS = ['onboarding', 'eop'].map(id => ({ id, label: TAB_LABELS[id] }));
+const EVENT_TABS = ['community', 'support'].map(id => ({ id, label: TAB_LABELS[id] }));
+// Top tabs of the Cross-program area. The third one opens the events that belong to no single program.
+const CROSS_TABS = [
+  { id: 'onboarding', label: TAB_LABELS.onboarding, program: 'CROSS-PROGRAM' },
+  { id: 'eop', label: TAB_LABELS.eop, program: 'CROSS-PROGRAM' },
+  { id: 'other', label: 'Other community events & support webinars', program: OTHER_EVENTS, tab: 'community' },
+];
 const EVENT_TYPE: Record<string, string> = { community: 'Community Event', support: 'Program Team' };
 
 type Params = {
@@ -48,8 +54,9 @@ export default async function Dashboard(props: { searchParams: Promise<Params> }
   const staffEmail = (staff?.email as string | undefined) ?? '';
 
   const isCross = params.program === 'CROSS-PROGRAM';
-  const program = params.program && (isCross || (PROGRAMS as readonly string[]).includes(params.program)) ? params.program : 'AiCE';
-  const rawTab = params.tab && TAB_LABELS[params.tab] ? params.tab : 'onboarding';
+  const program = params.program && (isCross || params.program === OTHER_EVENTS || (PROGRAMS as readonly string[]).includes(params.program)) ? params.program : 'AiCE';
+  const isOther = program === OTHER_EVENTS;
+  const rawTab = params.tab && TAB_LABELS[params.tab] && !(isOther && !['community', 'support'].includes(params.tab)) ? params.tab : (isOther ? 'community' : 'onboarding');
   const activeTab = isCross && !['onboarding', 'eop'].includes(rawTab) ? 'onboarding' : rawTab;
   const theme = params.theme === 'dark' ? 'dark' : 'light';
   const t = getTheme(theme === 'dark');
@@ -97,7 +104,7 @@ export default async function Dashboard(props: { searchParams: Promise<Params> }
 // Sidebar
 // ════════════════════════════════════════════════════════════════════════════
 function Sidebar({ nav, staffEmail }: { nav: NavState; staffEmail: string }) {
-  const isCross = nav.program === 'CROSS-PROGRAM';
+  const isCross = nav.program === 'CROSS-PROGRAM' || nav.program === OTHER_EVENTS;
   const crossTab = nav.tab === 'eop' ? 'eop' : 'onboarding';
   return (
     <aside
@@ -244,9 +251,9 @@ async function ProgramView({
   return (
     <>
       <Hero
-        eyebrow={`${TAB_LABELS[tab]}`}
-        title={program}
-        subtitle="Program feedback automation & analysis"
+        eyebrow={program === OTHER_EVENTS ? 'Portfolio view' : `${TAB_LABELS[tab]}`}
+        title={program === OTHER_EVENTS ? 'Other community events & support webinars' : program}
+        subtitle={program === OTHER_EVENTS ? 'Events that belong to no single program: office hours, Founders Lounge, general ceremonies and webinars' : 'Program feedback automation & analysis'}
         t={t}
         right={<ThemeToggle isDark={t.isDark} hrefTo={href(nav, { theme: t.isDark ? 'light' : 'dark' })} />}
       >
@@ -254,7 +261,14 @@ async function ProgramView({
       </Hero>
 
       <FilterBar state={nav} period={period} t={t} />
-      <TabNav tabs={ALL_TABS} activeId={tab} state={nav} t={t} />
+      {program === OTHER_EVENTS ? (
+        <>
+          <TabNav tabs={CROSS_TABS} activeId="other" state={nav} t={t} />
+          <TabNav tabs={EVENT_TABS} activeId={tab} state={nav} t={t} />
+        </>
+      ) : (
+        <TabNav tabs={ALL_TABS} activeId={tab} state={nav} t={t} />
+      )}
       {isSurveyTab && (
         <CohortChips cohorts={cohorts} active={activeCohort} hrefFor={c => href(nav, { cohort: c ?? undefined })} t={t} />
       )}
